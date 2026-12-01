@@ -4,13 +4,14 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore", env_ignore_empty=True)
 
     telegram_token: str = ""
     openai_api_key: str = ""
     imap_user: str = ""
     imap_password: str = ""
     imap_host: str = "imap.gmail.com"
+    admin_chat_id: int | None = None  # gets "trust this sender?" questions; /start shows your id while unset
     bot_email: str = ""  # address users sign up with; per-brand addresses are <local>+<tag>@<domain>
 
     db_url: str = "sqlite+aiosqlite:///salebot.db"

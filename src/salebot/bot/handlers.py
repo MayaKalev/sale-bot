@@ -13,7 +13,7 @@ from ..models import Brand, BrandFollow, TrackedProduct, User
 from ..prices.fetcher import FetchError, fetch_html, make_client
 from ..prices.parser import parse_product
 from ..sites import check_site
-from . import flow, texts
+from . import admin, flow, texts
 from .flow import Reply
 from .nlu import Intent, extract_url, is_cancel, match_brands, parse_intent
 
@@ -47,8 +47,12 @@ async def _ensure_user(chat_id: int) -> None:
 # ---------- commands ----------
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    await _ensure_user(update.effective_chat.id)
-    await _send(update, [Reply(texts.START)])
+    chat_id = update.effective_chat.id
+    await _ensure_user(chat_id)
+    text = texts.START
+    if not get_settings().admin_chat_id:  # setup mode: show the id to put in ADMIN_CHAT_ID
+        text += texts.SHOW_CHAT_ID.format(chat_id=chat_id)
+    await _send(update, [Reply(text)])
 
 
 async def follow_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -215,6 +219,36 @@ async def on_remove(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
                                   disable_web_page_preview=True)
 
 
+async def on_approval(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    """ap:yes:<id> | ap:no:<id> | ap:other:<id> | ap:pick:<id>:<brand_id> - admin only."""
+    query = update.callback_query
+    if update.effective_chat.id != get_settings().admin_chat_id:
+        await query.answer(texts.ADMIN_ONLY, show_alert=True)
+        return
+    await query.answer()
+    parts = query.data.split(":")
+    try:
+        kind, approval_id = parts[1], int(parts[2])
+        picked = int(parts[3]) if kind == "pick" else None
+    except (IndexError, ValueError):
+        return
+
+    if kind == "other":
+        reply = await admin.pick_options(approval_id)
+        await query.edit_message_reply_markup(_markup(reply))
+        await query.message.reply_text(reply.text, parse_mode=HTML)
+        return
+    if kind == "pick":
+        reply = await admin.pick_brand(approval_id, picked)
+    else:
+        reply = await admin.decide(approval_id, approve=kind == "yes")
+    await query.edit_message_reply_markup(None)
+    await _send(update, [reply])
+    if kind in ("yes", "pick") and "poll_newsletters" in context.bot_data.get("jobs", ()):
+        # read the emails that were waiting for this decision now, not in 5 minutes
+        context.job_queue.run_once(context.bot_data["jobs"]["poll_newsletters"], 1, name="poll_after_approval")
+
+
 def register(app: Application) -> None:
     app.add_handler(CommandHandler(["start", "help"], start))
     app.add_handler(CommandHandler("follow", follow_cmd))
@@ -223,4 +257,5 @@ def register(app: Application) -> None:
     app.add_handler(CallbackQueryHandler(on_remove, pattern=r"^rm:"))
     app.add_handler(CallbackQueryHandler(on_did_you_mean, pattern=r"^dym:"))
     app.add_handler(CallbackQueryHandler(on_plain_address, pattern=r"^plain:"))
+    app.add_handler(CallbackQueryHandler(on_approval, pattern=r"^ap:"))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_text))

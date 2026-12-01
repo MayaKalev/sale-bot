@@ -35,6 +35,10 @@ async def _post_init(app: Application) -> None:
                                               settings.llm_model)
         jq.run_repeating(poll_newsletters, interval=timedelta(minutes=settings.newsletter_interval_min), first=10,
                          name="poll_newsletters")
+        app.bot_data["jobs"] = {"poll_newsletters": poll_newsletters}
+        if not settings.admin_chat_id:
+            log.warning("ADMIN_CHAT_ID is not set - new senders can't be approved. Send /start to the bot to see "
+                        "your chat id.")
     else:
         log.warning("IMAP or OpenAI credentials missing - newsletter polling disabled")
 

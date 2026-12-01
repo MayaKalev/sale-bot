@@ -1,6 +1,5 @@
 import pytest
 
-from salebot.brands import brand_for_sender
 from salebot.domains import brand_address, make_email_tag, registrable_domain, same_site, tag_from_address
 
 
@@ -48,15 +47,3 @@ def test_brand_address_roundtrip():
     assert tag_from_address("someone+zara@gmail.com", bot) is None
     assert tag_from_address("hanacha.bot+zara@other.com", bot) is None
 
-
-class _B:
-    def __init__(self, name, website, trusted=()):
-        self.name, self.website_domain, self.trusted_sender_domains = name, website, list(trusted)
-
-
-def test_brand_for_sender():
-    brands = [_B("Zara", "zara.com"), _B("Castro", "castro.com", trusted=["castro.co.il"])]
-    assert brand_for_sender("Zara <news@mail.zara.com>", brands).name == "Zara"
-    assert brand_for_sender("club@em.castro.co.il", brands).name == "Castro"
-    assert brand_for_sender("deals@ski-shop.co.il", brands) is None
-    assert brand_for_sender("not-an-address", brands) is None

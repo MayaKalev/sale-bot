@@ -13,7 +13,6 @@ MAX_EMAIL_CHARS = 60_000
 
 class SaleInfo(BaseModel):
     is_sale: bool = Field(description="True only if the email announces a sale/discount/promotion with reduced prices.")
-    brand: str | None = Field(description="One of the canonical brand names given, or null if none fits.")
     max_discount_pct: int | None = Field(description="Highest discount percentage mentioned (e.g. 50 for 'up to 50%'), or null.")
     categories: list[str] = Field(description="Product categories on sale, in Hebrew plural nouns (e.g. 'מעילים', 'סריגים'). Max 4. Empty if site-wide or unclear.")
     end_date: str | None = Field(description="Sale end date as YYYY-MM-DD, resolved relative to the received date, or null if not stated.")
@@ -66,10 +65,9 @@ class Extractor:
         self.client = client
         self.model = model
 
-    async def extract(self, *, sender: str, subject: str, body: str, received: date,
-                      brand_names: list[str]) -> SaleInfo:
+    async def extract(self, *, sender: str, subject: str, body: str, received: date, brand: str) -> SaleInfo:
         prompt = (
-            f"Canonical brand names: {', '.join(brand_names)}\n"
+            f"Brand: {brand}\n"
             f"Received date: {received.isoformat()} ({received.strftime('%A')})\n\n"
             f"<email>\nFrom: {sender}\nSubject: {subject}\n\n{body}\n</email>"
         )
@@ -95,7 +93,4 @@ class Extractor:
             raise Refused(message.refusal)
         if message.parsed is None:
             raise ExtractionError(f"no parsed output (finish_reason={resp.choices[0].finish_reason})")
-        info = message.parsed
-        if info.brand not in brand_names:
-            info.brand = None
-        return info
+        return message.parsed

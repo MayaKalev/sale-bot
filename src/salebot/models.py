@@ -73,6 +73,27 @@ class PriceHistory(Base):
     checked_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
+class ApprovalStatus(str, enum.Enum):
+    PENDING = "pending"
+    APPROVED = "approved"
+    REJECTED = "rejected"
+
+
+class SenderApproval(Base):
+    """The admin's decision on whether a sender domain may speak for a brand."""
+    __tablename__ = "sender_approvals"
+    __table_args__ = (UniqueConstraint("sender_domain", "brand_id"),)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    sender_domain: Mapped[str] = mapped_column(String)
+    brand_id: Mapped[int] = mapped_column(ForeignKey("brands.id", ondelete="CASCADE"))
+    status: Mapped[ApprovalStatus] = mapped_column(
+        Enum(ApprovalStatus, values_callable=lambda e: [m.value for m in e]), default=ApprovalStatus.PENDING)
+    example_from: Mapped[str] = mapped_column(Text, default="")
+    example_subject: Mapped[str] = mapped_column(Text, default="")
+    asked_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
 class ProcessedEmail(Base):
     __tablename__ = "processed_emails"
     message_id: Mapped[str] = mapped_column(String, primary_key=True)

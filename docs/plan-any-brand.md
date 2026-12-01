@@ -31,7 +31,7 @@ sender domains). The per-brand address `hanacha.bot+<tag>@gmail.com` only helps 
      looks for every waiting brand in untagged mail.
    - A site "exists" if anything answers, even a 403 or a server that stalls (gucci.com's bot protection). Only
      failing to connect at all counts as "no such site".
-3. **Email routing and trust:**
+3. **Email routing and trust** (done):
    - Find the brand from the `Delivered-To`/`To` `+tag`, otherwise from a trusted sender domain.
    - Ignore emails whose DKIM check (Gmail's `Authentication-Results`) fails.
    - First email for a waiting brand: if it's signed by the brand's own website domain, trust it automatically.
@@ -40,6 +40,13 @@ sender domains). The per-brand address `hanacha.bot+<tag>@gmail.com` only helps 
      hour, mostly travel and ski-gear newsletters). An untagged email from an unknown sender only reaches the
      model, and the admin, if a waiting brand's name or alias appears in the From name or subject. Everything
      else is marked seen and skipped, which costs nothing and sends no admin message.
+   - As built: names count after a one-letter Hebrew prefix ("בזארה"), and in the sender address.
+   - Untagged emails must be signed by their own From domain (DMARC alignment, which Gmail requires of bulk
+     senders), so an approved mailing service can't claim other senders' mail. Free-mail signers (gmail.com,
+     walla.co.il, ...) are never trusted, so forwarding an email to the inbox no longer works as a test.
+   - Emails waiting for the admin stay unread in the inbox and are read again right after an approval.
+   - Dry run on the real inbox (8 emails): Zara (`zara.com`) and Terminal X (`terminalx.com`) are trusted
+     automatically, Terminal X's `terminalx.co.il` asks the admin once, and Google account emails are skipped.
 4. **Email kinds:** the model classifies `sale`, `newsletter`, `confirmation`, `welcome` or `other`. For a
    confirmation it picks the confirm link **by index** from links taken out of the email, so it can't make up a
    URL, and only for DKIM-passing emails. First genuine email: brand becomes active, `first_email_at` is set,

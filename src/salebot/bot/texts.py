@@ -19,6 +19,20 @@ UNFOLLOWED = "הפסקתי לעקוב אחרי {brands}."
 NOT_FOLLOWING = "לא עקבת אחרי {brands}."
 NO_BRANDS_GIVEN = "איזה מותג? לדוגמה: <b>תעקוב אחרי זארה</b>"
 
+# --- admin: trusting senders ---
+ADMIN_APPROVE = ("📬 <b>מייל ששייך אולי ל{brand}</b>\n"
+                 "מאת: {sender}\nנושא: {subject}\nחתום על ידי: <b>{domain}</b>\n\n"
+                 "לסמוך על {domain} כשולח של {brand}? עד שתחליטי, המיילים ממנו מחכים ולא נשלחת שום התראה.")
+BTN_APPROVE = "אשר"
+BTN_REJECT = "דחה"
+BTN_OTHER_BRAND = "מותג אחר…"
+ADMIN_PICK_BRAND = "לאיזה מותג שייך {domain}?"
+ADMIN_APPROVED = "✅ אישרת: {domain} שולח של {brand}. המיילים שחיכו ייקראו עכשיו."
+ADMIN_REJECTED = "🚫 דחית את {domain} עבור {brand}. המיילים ממנו לא ייקראו."
+ADMIN_ALREADY_DECIDED = "כבר הוחלט על זה."
+ADMIN_ONLY = "רק המנהל יכול לאשר שולחים."
+SHOW_CHAT_ID = "\n\n🛠️ מזהה הצ'אט שלך: <code>{chat_id}</code>\n(ADMIN_CHAT_ID לא מוגדר. כדי לקבל שאלות על שולחים חדשים, הגדירו אותו ב־.env)"
+
 # --- adding and following brands ---
 WAITING_NOTE = ("⏳ הניוזלטר של <b>{name}</b> עוד לא התחיל להגיע אליי. אם תרצו לעזור, הירשמו לניוזלטר באתר שלהם "
                 "עם הכתובת:\n<code>{address}</code>")
