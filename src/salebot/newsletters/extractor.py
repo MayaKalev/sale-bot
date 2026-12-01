@@ -1,9 +1,9 @@
-"""Turn a newsletter email into structured sale info with Claude (structured outputs)."""
+"""Turn a newsletter email into structured sale info with OpenAI (structured outputs)."""
 import logging
 from datetime import date
 
-import anthropic
 import html2text
+import openai
 from pydantic import BaseModel, Field
 
 log = logging.getLogger(__name__)
@@ -62,7 +62,7 @@ def parse_end_date(value: str | None) -> date | None:
 
 
 class Extractor:
-    def __init__(self, client: anthropic.AsyncAnthropic, model: str):
+    def __init__(self, client: openai.AsyncOpenAI, model: str):
         self.client = client
         self.model = model
 
@@ -74,25 +74,28 @@ class Extractor:
             f"<email>\nFrom: {sender}\nSubject: {subject}\n\n{body}\n</email>"
         )
         try:
-            resp = await self.client.messages.parse(
+            resp = await self.client.chat.completions.parse(
                 model=self.model,
-                max_tokens=8000,
-                system=SYSTEM,
-                messages=[{"role": "user", "content": prompt}],
-                output_format=SaleInfo,
-                output_config={"effort": "low"},
+                messages=[{"role": "system", "content": SYSTEM}, {"role": "user", "content": prompt}],
+                response_format=SaleInfo,
+                max_completion_tokens=8000,
             )
-        except (anthropic.RateLimitError, anthropic.InternalServerError, anthropic.APIConnectionError) as e:
+        except openai.ContentFilterFinishReasonError as e:
+            raise Refused("content filter") from e
+        except openai.LengthFinishReasonError as e:
+            raise ExtractionError("output hit max_completion_tokens") from e
+        except (openai.RateLimitError, openai.InternalServerError, openai.APIConnectionError) as e:
             raise ExtractionError(str(e)) from e
-        except anthropic.APIStatusError as e:
-            log.error("Anthropic API error %s: %s", e.status_code, e.message)
+        except openai.APIStatusError as e:
+            log.error("OpenAI API error %s: %s", e.status_code, e.message)
             raise ExtractionError(str(e)) from e
 
-        if resp.stop_reason == "refusal":
-            raise Refused(str(getattr(resp, "stop_details", "")))
-        if resp.stop_reason == "max_tokens" or resp.parsed_output is None:
-            raise ExtractionError(f"no parsed output (stop_reason={resp.stop_reason})")
-        info = resp.parsed_output
+        message = resp.choices[0].message
+        if message.refusal:
+            raise Refused(message.refusal)
+        if message.parsed is None:
+            raise ExtractionError(f"no parsed output (finish_reason={resp.choices[0].finish_reason})")
+        info = message.parsed
         if info.brand not in brand_names:
             info.brand = None
         return info

@@ -225,3 +225,6 @@ __marimo__/
 # Local
 .env
 *.db
+
+# macOS
+.DS_Store
