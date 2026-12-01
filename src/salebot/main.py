@@ -15,7 +15,7 @@ from .prices.checker import check_prices
 log = logging.getLogger("salebot")
 
 BOT_COMMANDS = [
-    BotCommand("follow", "עקוב אחרי מותג (למשל: /follow זארה מנגו)"),
+    BotCommand("follow", "עקוב אחרי מותג (למשל: /follow זארה)"),
     BotCommand("unfollow", "הפסק לעקוב אחרי מותג"),
     BotCommand("list", "מה אני עוקב?"),
     BotCommand("help", "עזרה"),

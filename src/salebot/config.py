@@ -11,6 +11,7 @@ class Settings(BaseSettings):
     imap_user: str = ""
     imap_password: str = ""
     imap_host: str = "imap.gmail.com"
+    bot_email: str = ""  # address users sign up with; per-brand addresses are <local>+<tag>@<domain>
 
     db_url: str = "sqlite+aiosqlite:///salebot.db"
     newsletter_interval_min: int = 5
@@ -18,6 +19,10 @@ class Settings(BaseSettings):
     price_drop_min_pct: float = 1.0
     max_fetch_failures: int = 5
     llm_model: str = "gpt-5-mini"
+
+    @property
+    def signup_email(self) -> str:
+        return self.bot_email or self.imap_user
 
 
 @lru_cache

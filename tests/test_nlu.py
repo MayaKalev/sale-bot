@@ -5,14 +5,30 @@ from salebot.brands import SEED_BRANDS
 
 
 class B:
-    def __init__(self, i, seed):
-        self.id, self.name, self.aliases, self.name_he = i, seed.name, list(seed.aliases), seed.name_he
+    def __init__(self, i, name, aliases):
+        self.id, self.name, self.aliases, self.name_he = i, name, list(aliases), name
 
     def __repr__(self):
         return self.name
 
 
-BRANDS = [B(i, s) for i, s in enumerate(SEED_BRANDS, 1)]
+# A fixed test catalogue (not the seed list), so matching rules are tested on a realistic mix.
+BRANDS = [B(i, name, aliases) for i, (name, aliases) in enumerate([
+    ("Zara", ("זארה", "זרה", "zara")),
+    ("Mango", ("מנגו", "mango")),
+    ("H&M", ("אייץ' אנד אם", "אייץ אנד אם", "h&m", "hm", "h and m", "h & m")),
+    ("Nike", ("נייקי", "נייק", "nike")),
+    ("Castro", ("קסטרו", "castro")),
+    ("Fox", ("פוקס", "fox")),
+    ("Terminal X", ("טרמינל איקס", "טרמינל x", "טרמינל", "terminal x", "terminalx")),
+], 1)]
+
+
+def test_seed_aliases_match_their_brand():
+    seeds = [B(i, s.name, s.aliases) for i, s in enumerate(SEED_BRANDS, 1)]
+    for seed in seeds:
+        for alias in seed.aliases:
+            assert [b.name for b in match_brands(alias, seeds).brands] == [seed.name], alias
 
 
 def names(text):

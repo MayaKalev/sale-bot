@@ -1,6 +1,7 @@
+import enum
 from datetime import date, datetime, timezone
 
-from sqlalchemy import JSON, BigInteger, Boolean, Date, DateTime, Float, ForeignKey, Integer, String, Text, UniqueConstraint
+from sqlalchemy import JSON, BigInteger, Boolean, Date, DateTime, Enum, Float, ForeignKey, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -19,13 +20,25 @@ class User(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
+class BrandStatus(str, enum.Enum):
+    WAITING = "waiting"  # no newsletter has arrived yet
+    ACTIVE = "active"    # newsletters arrive from a trusted sender
+
+
 class Brand(Base):
     __tablename__ = "brands"
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    name: Mapped[str] = mapped_column(String, unique=True)
+    name: Mapped[str] = mapped_column(String)
     name_he: Mapped[str] = mapped_column(String)
     aliases: Mapped[list] = mapped_column(JSON, default=list)
-    sender_domains: Mapped[list] = mapped_column(JSON, default=list)
+    website_domain: Mapped[str] = mapped_column(String, unique=True)
+    email_tag: Mapped[str] = mapped_column(String, unique=True)
+    status: Mapped[BrandStatus] = mapped_column(Enum(BrandStatus, values_callable=lambda e: [m.value for m in e]),
+                                                default=BrandStatus.WAITING)
+    trusted_sender_domains: Mapped[list] = mapped_column(JSON, default=list)
+    requested_by: Mapped[int | None] = mapped_column(BigInteger, nullable=True)  # None for seed brands
+    requested_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    first_email_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class BrandFollow(Base):

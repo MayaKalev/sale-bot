@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 from sqlalchemy import func, select
 
-from salebot.models import Brand, BrandFollow, PriceHistory, ProcessedEmail, SaleEvent, TrackedProduct, User
+from salebot.models import Brand, BrandFollow, BrandStatus, PriceHistory, ProcessedEmail, SaleEvent, TrackedProduct, User
 from salebot.newsletters import imap_poller
 from salebot.newsletters.extractor import ExtractionError, SaleInfo
 from salebot.prices import checker
@@ -46,11 +46,27 @@ async def _setup_followers(db, brand_name="Zara"):
 
 async def test_seed_brands(memdb):
     async with memdb.session() as s:
-        names = set((await s.scalars(select(Brand.name))).all())
-    assert {"Zara", "Mango", "H&M", "Nike", "Castro", "Fox", "Terminal X"} <= names
-    await memdb.seed_brands()  # idempotent
+        brands = {b.name: b for b in (await s.scalars(select(Brand))).all()}
+    assert set(brands) == {"Zara", "Terminal X"}
+    assert (brands["Zara"].website_domain, brands["Zara"].email_tag) == ("zara.com", "zara")
+    assert (brands["Terminal X"].website_domain, brands["Terminal X"].email_tag) == ("terminalx.com", "terminalx")
+    assert all(b.status is BrandStatus.WAITING and b.requested_by is None for b in brands.values())
+
+
+async def test_seed_is_idempotent_and_keeps_user_data(memdb):
     async with memdb.session() as s:
-        assert await s.scalar(select(func.count()).select_from(Brand)) == len(names)
+        zara = await s.scalar(select(Brand).where(Brand.website_domain == "zara.com"))
+        zara.aliases = zara.aliases + ["זארע"]
+        zara.status = BrandStatus.ACTIVE
+        zara.trusted_sender_domains = ["zara.net"]
+        s.add(Brand(name="Gucci", name_he="גוצ'י", aliases=["gucci"], website_domain="gucci.com",
+                    email_tag="gucci", requested_by=5))
+        await s.commit()
+    await memdb.seed_brands()
+    async with memdb.session() as s:
+        assert await s.scalar(select(func.count()).select_from(Brand)) == 3
+        zara = await s.scalar(select(Brand).where(Brand.website_domain == "zara.com"))
+    assert "זארע" in zara.aliases and zara.status is BrandStatus.ACTIVE and zara.trusted_sender_domains == ["zara.net"]
 
 
 async def test_sale_email_alerts_active_followers_once(memdb):
@@ -71,11 +87,12 @@ async def test_sale_email_alerts_active_followers_once(memdb):
 
 
 async def test_sender_domain_wins_over_llm_brand(memdb):
-    await _setup_followers(memdb, "Castro")
+    await _setup_followers(memdb, "Terminal X")
     bot = FakeBot()
     info = SALE.model_copy(update={"brand": "Zara"})
-    await imap_poller.process_email(SimpleNamespace(bot=bot), FakeExtractor(info), email(sender="club@castro.com"))
-    assert len(bot.sent) == 1 and "קסטרו" in bot.sent[0][1]
+    await imap_poller.process_email(SimpleNamespace(bot=bot), FakeExtractor(info),
+                                    email(sender="TERMINAL X <news@mail.terminalx.com>"))
+    assert len(bot.sent) == 1 and "טרמינל איקס" in bot.sent[0][1]
 
 
 async def test_non_sale_is_recorded_without_alert(memdb):

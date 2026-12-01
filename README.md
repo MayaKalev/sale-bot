@@ -2,14 +2,14 @@
 
 A Telegram bot (Hebrew UI) that sends alerts about:
 
-1. **Brand sales.** Write `תעקוב אחרי זארה ומנגו`, and when one of those brands sends a sale newsletter you get
+1. **Brand sales.** Write `תעקוב אחרי זארה וטרמינל איקס`, and when one of those brands sends a sale newsletter you get
    `🔥 זארה – עד 50% הנחה על מעילים וסריגים, עד יום ראשון`.
 2. **Price drops.** Send a product link, and the bot replies `נשמר! המחיר הנוכחי הוא ₪399…`. If the price drops later you get
    `📉 המעיל ששמרת ירד מ־₪399 ל־₪249`.
 
 `מה אני עוקב?` (or `/list`) shows everything you follow, with ❌ buttons to remove items.
 
-Supported brands: Zara, Mango, H&M, Nike, Castro, Fox, Terminal X. You can name them in Hebrew or English; see `src/salebot/brands.py`.
+Starting brands: Zara and Terminal X, the newsletters the bot's inbox is signed up for (`src/salebot/brands.py`). You can name them in Hebrew or English. Following any other brand is being added; see `docs/plan-any-brand.md`.
 
 ## How it works
 
@@ -24,11 +24,11 @@ Code map: `bot/` (handlers, Hebrew `texts.py`, Hebrew/English `nlu.py`), `newsle
 
 1. **Telegram:** create a bot with [@BotFather](https://t.me/BotFather) and copy the token.
 2. **Gmail:** create a dedicated account and turn on 2-step verification. Create an **App Password** (Google Account → Security → App passwords). IMAP is on by default in Gmail.
-3. **Subscribe the inbox** to the newsletters of each brand (on the brands' Israeli sites). If a brand sends from a domain that isn't listed in `brands.py`, add it there. Detection still works without it, because the model also identifies the brand.
+3. **Subscribe the inbox** to each starting brand's newsletter. Use the brand's own address, `<inbox>+<tag>@gmail.com` (for example `hanacha.bot+zara@gmail.com`), so the bot knows which brand each email belongs to. If a site rejects the `+`, use the plain address; the bot then recognises the brand by its sender's domain.
 4. **OpenAI API key** from the [OpenAI platform](https://platform.openai.com/api-keys).
 5. Configure:
    ```bash
-   cp .env.example .env   # fill in TELEGRAM_TOKEN, OPENAI_API_KEY, IMAP_USER, IMAP_PASSWORD
+   cp .env.example .env   # fill in TELEGRAM_TOKEN, OPENAI_API_KEY, IMAP_USER, IMAP_PASSWORD (BOT_EMAIL defaults to IMAP_USER)
    ```
 
 ### Run locally
@@ -50,4 +50,5 @@ docker run -d --env-file .env -v salebot-data:/data --restart unless-stopped sal
 
 ## Known limitations
 - Sites that render prices only with JavaScript or block bots (often Zara, Mango, Nike) can fail to give a price. The bot then says so and doesn't save the link. A Playwright fetcher could later be added behind `prices/fetcher.py`.
-- Brand matching is rule-based (aliases with fuzzy matching). To add a brand or nickname, edit `brands.py`. The list is synced on startup.
+- Brand matching is rule-based (aliases with fuzzy matching). Seed brands are added on startup if missing, and aliases users added are kept.
+- When the database format changes, the bot refuses to start on an old database and says so. Move the old file aside (`mv salebot.db salebot.old.db`) and start again. Proper migrations (Alembic) come before real users.

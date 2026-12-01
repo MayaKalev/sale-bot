@@ -1,0 +1,48 @@
+# Plan: follow any brand
+
+Any user can follow any brand. A brand the bot doesn't know yet starts as **waiting**. A user signs the inbox up for
+its newsletter, and when the first genuine newsletter arrives the brand becomes **active** and followers get alerts.
+
+A brand is identified by **its website domain** (`gucci.com`) and, once known, by **who sends its emails** (trusted
+sender domains). The per-brand address `hanacha.bot+<tag>@gmail.com` only helps with the first email. Many sites
+(Zara among them) reject `+`, so the plain address `hanacha.bot@gmail.com` must work just as well.
+
+## User flow
+- **Known brand:** followed right away. If it's still waiting, the bot says so and shows the sign-up address.
+- **Near match (possible typo):** "התכוונת לקסטרו?" [כן] [לא, מותג אחר]
+- **New brand:**
+  1. "מה האתר שלהם?" The user answers with a domain or any link from the site. "ביטול" cancels.
+  2. The bot replies with "הירשמו עם `hanacha.bot+<tag>@gmail.com`" and a button [האתר לא מקבל את הכתובת].
+     The button shows the plain address and marks the brand as expecting untagged email.
+  3. A "confirm subscription" email is passed to the requester as a button. The bot never clicks links itself.
+  4. The first genuine newsletter tells every follower "✅ הניוזלטר של <brand> מתחיל להגיע".
+  5. After 14 days with no email, the requester gets one reminder. After 30 days, the bot tells all followers.
+- `/list` shows each brand's status: ✅ פעיל / ⏳ מחכה לניוזלטר.
+
+## Steps
+1. **Brand identity** (done): brand fields `website_domain`, `email_tag`, `status`, `trusted_sender_domains`,
+   `requested_by`, `requested_at`, `first_email_at`; domain normalisation with `tldextract` (offline); tags made
+   from the domain; seed brands are only Zara and Terminal X, both waiting; a guard against old-format databases;
+   the `BOT_EMAIL` setting.
+2. **Follow flow:** three-way matching (exact, near match with "did you mean", new); the website question, which
+   checks the homepage loads and turns an existing domain into an alias instead of a duplicate; a limit of 5 new
+   brands per user per day; the sign-up address with the "site rejected it" button; `/list` with statuses.
+3. **Email routing and trust:**
+   - Find the brand from the `Delivered-To`/`To` `+tag`, otherwise from a trusted sender domain.
+   - Ignore emails whose DKIM check (Gmail's `Authentication-Results`) fails.
+   - First email for a waiting brand: if it's signed by the brand's own website domain, trust it automatically.
+     Otherwise ask the admin "Trust sender X for <brand>?" [אשר] [דחה] [מותג אחר…] (`ADMIN_CHAT_ID`).
+   - Pre-filter before calling the model. The inbox already gets much unrelated mail (654 emails in the first
+     hour, mostly travel and ski-gear newsletters). An untagged email from an unknown sender only reaches the
+     model, and the admin, if a waiting brand's name or alias appears in the From name or subject. Everything
+     else is marked seen and skipped, which costs nothing and sends no admin message.
+4. **Email kinds:** the model classifies `sale`, `newsletter`, `confirmation`, `welcome` or `other`. For a
+   confirmation it picks the confirm link **by index** from links taken out of the email, so it can't make up a
+   URL, and only for DKIM-passing emails. First genuine email: brand becomes active, `first_email_at` is set,
+   followers are told.
+5. **Reminders and docs:** a daily job sends the 14-day and 30-day reminders. The README lists the starting
+   brands' sign-up addresses.
+
+## Later
+- Own domain with catch-all forwarding (`zara@hanacha.co.il`), which no site rejects.
+- Alembic migrations, before real users.
