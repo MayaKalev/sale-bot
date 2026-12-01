@@ -9,7 +9,7 @@ A Telegram bot (Hebrew UI) that sends alerts about:
 
 `מה אני עוקב?` (or `/list`) shows everything you follow, with ❌ buttons to remove items.
 
-Starting brands: Zara and Terminal X, the newsletters the bot's inbox is signed up for (`src/salebot/brands.py`). You can name them in Hebrew or English. Following any other brand is being added; see `docs/plan-any-brand.md`.
+Starting brands: Zara and Terminal X, the newsletters the bot's inbox is signed up for (`src/salebot/brands.py`). You can name them in Hebrew or English. Users can follow **any other brand**: the bot asks for its website, then gives a sign-up address such as `hanacha.bot+gucci@gmail.com`. See `docs/plan-any-brand.md`.
 
 ## How it works
 

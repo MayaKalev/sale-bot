@@ -37,6 +37,11 @@ def names(text):
     return intent, [b.name for b in m.brands], m.unknown
 
 
+def full(text):
+    m = match_brands(parse_intent(text)[1], BRANDS)
+    return [b.name for b in m.brands], [(t, b.name) for t, b in m.suggestions], m.unknown
+
+
 @pytest.mark.parametrize("text,intent,brands", [
     ("תעקוב אחרי זארה ומנגו", Intent.FOLLOW, ["Zara", "Mango"]),
     ("Follow Zara and Mango", Intent.FOLLOW, ["Zara", "Mango"]),
@@ -59,18 +64,40 @@ def test_follow_unfollow(text, intent, brands):
     assert unknown == []
 
 
-def test_typo_is_fuzzy_matched():
-    assert names("follow castroo")[1] == ["Castro"]
+def test_typo_is_a_suggestion_not_a_match():
+    assert full("follow castroo") == ([], [("castroo", "Castro")], [])
+    assert full("תעקוב אחרי זארה וקסטרוו") == (["Zara"], [("קסטרוו", "Castro")], [])
 
 
-def test_unknown_brand():
-    intent, brands, unknown = names("תעקוב אחרי גוצ'י")
-    assert intent is Intent.FOLLOW and brands == [] and unknown == ["גוצי"]
+def test_unknown_brand_keeps_its_spelling():
+    intent, brands, unknown = names("תעקוב אחרי גוצ׳י")
+    assert intent is Intent.FOLLOW and brands == [] and unknown == ["גוצ'י"]
 
 
-def test_mixed_known_and_unknown():
-    _, brands, unknown = names("תעקוב אחרי זארה וגוצי")
-    assert brands == ["Zara"] and unknown == ["וגוצי"]
+def test_mixed_known_and_unknown_strips_and():
+    assert full("תעקוב אחרי זארה וגוצ'י") == (["Zara"], [], ["גוצ'י"])
+
+
+@pytest.mark.parametrize("text,unknown", [
+    ("תעקוב אחרי מאסימו דוטי", ["מאסימו דוטי"]),                 # multi-word name stays together
+    ("תעקוב אחרי גוצ'י ופראדה", ["גוצ'י", "פראדה"]),             # ו splits two names
+    ("follow gucci, prada and massimo dutti", ["gucci", "prada", "massimo dutti"]),
+    ("תעקוב אחרי ויקטוריה סיקרט", ["ויקטוריה סיקרט"]),           # first name keeps a real leading ו
+    ("תעקוב אחרי זארה וויקטוריה סיקרט", ["ויקטוריה סיקרט"]),     # later name loses only the joining ו
+    ("תעקוב אחרי גוצ'י, גוצי", ["גוצ'י", "גוצי"]),
+])
+def test_unknown_names(text, unknown):
+    assert full(text)[2] == unknown
+
+
+def test_quotes_dont_matter_for_known_brands():
+    assert names("תעקוב אחרי אייץ' אנד אם")[1] == ["H&M"]
+    assert names('תעקוב אחרי אייץ״ אנד אם')[1] == ["H&M"]
+
+
+def test_is_cancel():
+    from salebot.bot.nlu import is_cancel
+    assert is_cancel("ביטול") and is_cancel("Cancel!") and not is_cancel("ביטוח")
 
 
 @pytest.mark.parametrize("text", ["מה אני עוקב?", "מה אני עוקבת", "What am I following?", "רשימה"])

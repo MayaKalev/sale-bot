@@ -53,6 +53,11 @@ def test_price_drop_default_title():
 
 
 def test_templates_format_cleanly():
-    texts.START.format(brands="x")
-    texts.UNKNOWN_BRANDS.format(names="a", brands="b")
     texts.SAVED.format(price="₪1")
+    texts.ASK_WEBSITE.format(name="x")
+    texts.NEW_BRAND_ADDED.format(name="x", address="y")
+    texts.WAITING_NOTE.format(name="x", address="y")
+    texts.LIST_BRAND_WAITING.format(name="x", address="y")
+    texts.DOMAIN_KNOWN.format(domain="d", name="n", typed="t")
+    texts.PLAIN_ADDRESS.format(address="a", name="n")
+    assert "{" not in texts.START

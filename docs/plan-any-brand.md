@@ -24,9 +24,13 @@ sender domains). The per-brand address `hanacha.bot+<tag>@gmail.com` only helps 
    `requested_by`, `requested_at`, `first_email_at`; domain normalisation with `tldextract` (offline); tags made
    from the domain; seed brands are only Zara and Terminal X, both waiting; a guard against old-format databases;
    the `BOT_EMAIL` setting.
-2. **Follow flow:** three-way matching (exact, near match with "did you mean", new); the website question, which
-   checks the homepage loads and turns an existing domain into an alias instead of a duplicate; a limit of 5 new
+2. **Follow flow** (done): three-way matching (exact, near match with "did you mean", new); the website question,
+   which checks the site exists and turns an existing domain into an alias instead of a duplicate; a limit of 5 new
    brands per user per day; the sign-up address with the "site rejected it" button; `/list` with statuses.
+   - "The site rejected it" only shows the plain address. No flag is stored, because step 3's pre-filter already
+     looks for every waiting brand in untagged mail.
+   - A site "exists" if anything answers, even a 403 or a server that stalls (gucci.com's bot protection). Only
+     failing to connect at all counts as "no such site".
 3. **Email routing and trust:**
    - Find the brand from the `Delivered-To`/`To` `+tag`, otherwise from a trusted sender domain.
    - Ignore emails whose DKIM check (Gmail's `Authentication-Results`) fails.

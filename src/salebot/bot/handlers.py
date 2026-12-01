@@ -1,20 +1,37 @@
+"""Telegram glue: turn updates into calls to the follow flow / product tracking and send the replies."""
 import logging
 from html import escape
 
 from sqlalchemy import delete, select
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
-from telegram.constants import ParseMode
+from telegram.constants import ChatAction, ParseMode
 from telegram.ext import Application, CallbackQueryHandler, CommandHandler, ContextTypes, MessageHandler, filters
 
 from .. import db
+from ..config import get_settings
 from ..models import Brand, BrandFollow, TrackedProduct, User
 from ..prices.fetcher import FetchError, fetch_html, make_client
 from ..prices.parser import parse_product
-from . import texts
-from .nlu import Intent, extract_url, match_brands, normalize, parse_intent
+from ..sites import check_site
+from . import flow, texts
+from .flow import Reply
+from .nlu import Intent, extract_url, is_cancel, match_brands, parse_intent
 
 log = logging.getLogger(__name__)
 HTML = ParseMode.HTML
+
+
+def _markup(reply: Reply) -> InlineKeyboardMarkup | None:
+    if not reply.buttons:
+        return None
+    return InlineKeyboardMarkup([[InlineKeyboardButton(label, callback_data=data) for label, data in row]
+                                 for row in reply.buttons])
+
+
+async def _send(update: Update, replies: list[Reply]) -> None:
+    for r in replies:
+        await update.effective_message.reply_text(r.text, parse_mode=HTML, disable_web_page_preview=True,
+                                                  reply_markup=_markup(r))
 
 
 async def _ensure_user(chat_id: int) -> None:
@@ -27,119 +44,92 @@ async def _ensure_user(chat_id: int) -> None:
         await s.commit()
 
 
-async def _all_brands() -> list[Brand]:
-    async with db.session() as s:
-        return list((await s.scalars(select(Brand).order_by(Brand.id))).all())
-
-
-def _brand_names(brands) -> str:
-    return texts.join_he([escape(b.name_he) for b in brands])
-
-
-async def _reply(update: Update, text: str, **kw) -> None:
-    await update.effective_message.reply_text(text, parse_mode=HTML, disable_web_page_preview=True, **kw)
-
-
 # ---------- commands ----------
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     await _ensure_user(update.effective_chat.id)
-    await _reply(update, texts.START.format(brands=_brand_names(await _all_brands())))
+    await _send(update, [Reply(texts.START)])
 
 
 async def follow_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    await _ensure_user(update.effective_chat.id)
-    await follow(update, " ".join(context.args))
+    chat_id = update.effective_chat.id
+    await _ensure_user(chat_id)
+    await _send(update, await flow.follow_text(chat_id, " ".join(context.args), context.user_data, get_settings()))
 
 
 async def unfollow_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     await _ensure_user(update.effective_chat.id)
+    flow.cancel(context.user_data)
     await unfollow(update, " ".join(context.args))
 
 
 async def list_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     await _ensure_user(update.effective_chat.id)
-    await show_list(update)
+    await _send(update, [await flow.build_list(update.effective_chat.id, get_settings())])
 
 
 # ---------- free text ----------
 
 async def on_text(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-    await _ensure_user(update.effective_chat.id)
+    chat_id = update.effective_chat.id
+    state = context.user_data
+    cfg = get_settings()
+    await _ensure_user(chat_id)
     text = update.effective_message.text or ""
+
+    if flow.has_pending(state) and is_cancel(text):
+        flow.cancel(state)
+        await _send(update, [Reply(texts.CANCELLED)])
+        return
+    if flow.awaiting_website(state):
+        await update.effective_chat.send_action(ChatAction.TYPING)  # checking a site can take ~10 s
+        await _send(update, await flow.answer_website(chat_id, text, state, cfg, check_site))
+        return
+
     url = extract_url(text)
     if url:
         await track_product(update, url)
         return
     intent, rest = parse_intent(text)
     if intent is Intent.FOLLOW:
-        await follow(update, rest)
+        await _send(update, await flow.follow_text(chat_id, rest, state, cfg))
     elif intent is Intent.UNFOLLOW:
+        flow.cancel(state)
         await unfollow(update, rest)
     elif intent is Intent.LIST:
-        await show_list(update)
+        await _send(update, [await flow.build_list(chat_id, cfg)])
     else:
-        # A bare brand name ("זארה") is treated as a follow request.
-        brands = await _all_brands()
-        m = match_brands(rest, brands)
-        if m.brands and not m.unknown:
-            await follow(update, rest)
+        # A bare, exactly-known brand name ("זארה") is treated as a follow request.
+        m = match_brands(rest, await flow.all_brands())
+        if m.brands and not m.unknown and not m.suggestions:
+            await _send(update, await flow.follow_text(chat_id, rest, state, cfg))
         else:
-            await _reply(update, texts.DIDNT_UNDERSTAND)
+            await _send(update, [Reply(texts.DIDNT_UNDERSTAND)])
 
 
-# ---------- brands ----------
-
-async def follow(update: Update, text: str) -> None:
-    chat_id = update.effective_chat.id
-    brands = await _all_brands()
-    m = match_brands(text, brands)
-    if not m.brands:
-        if m.unknown:
-            await _reply(update, texts.UNKNOWN_BRANDS.format(names=escape(", ".join(m.unknown)),
-                                                              brands=_brand_names(brands)))
-        else:
-            await _reply(update, texts.NO_BRANDS_GIVEN.format(brands=_brand_names(brands)))
-        return
-
-    async with db.session() as s:
-        existing = set((await s.scalars(select(BrandFollow.brand_id).where(BrandFollow.chat_id == chat_id))).all())
-        new = [b for b in m.brands if b.id not in existing]
-        for b in new:
-            s.add(BrandFollow(chat_id=chat_id, brand_id=b.id))
-        await s.commit()
-
-    already = [b for b in m.brands if b.id in existing]
-    parts = []
-    if new:
-        parts.append(texts.FOLLOWED.format(brands=_brand_names(new)))
-    if already:
-        parts.append(texts.ALREADY_FOLLOWING.format(brands=_brand_names(already)))
-    if m.unknown:
-        parts.append(texts.UNKNOWN_BRANDS.format(names=escape(", ".join(m.unknown)), brands=_brand_names(brands)))
-    await _reply(update, "\n".join(parts))
-
+# ---------- unfollow ----------
 
 async def unfollow(update: Update, text: str) -> None:
     chat_id = update.effective_chat.id
-    brands = await _all_brands()
-    m = match_brands(text, brands)
-    if not m.brands:
-        await show_list(update)  # let them tap ❌ instead
+    m = match_brands(text, await flow.all_brands())
+    wanted = m.brands + [b for _, b in m.suggestions]
+    if not wanted:
+        await _send(update, [await flow.build_list(chat_id, get_settings())])  # let them tap ❌ instead
         return
     async with db.session() as s:
         existing = set((await s.scalars(select(BrandFollow.brand_id).where(BrandFollow.chat_id == chat_id))).all())
-        removed = [b for b in m.brands if b.id in existing]
+        removed = [b for b in wanted if b.id in existing]
         await s.execute(delete(BrandFollow).where(BrandFollow.chat_id == chat_id,
                                                   BrandFollow.brand_id.in_([b.id for b in removed])))
         await s.commit()
+    names = lambda bs: texts.join_he([f"<b>{escape(b.name_he)}</b>" for b in bs])  # noqa: E731
     parts = []
     if removed:
-        parts.append(texts.UNFOLLOWED.format(brands=_brand_names(removed)))
-    missing = [b for b in m.brands if b not in removed]
+        parts.append(texts.UNFOLLOWED.format(brands=names(removed)))
+    missing = [b for b in wanted if b not in removed]
     if missing:
-        parts.append(texts.NOT_FOLLOWING.format(brands=_brand_names(missing)))
-    await _reply(update, "\n".join(parts))
+        parts.append(texts.NOT_FOLLOWING.format(brands=names(missing)))
+    await _send(update, [Reply("\n".join(parts))])
 
 
 # ---------- products ----------
@@ -151,7 +141,8 @@ async def track_product(update: Update, url: str) -> None:
                                                           TrackedProduct.url == url,
                                                           TrackedProduct.active.is_(True)))
     if dup:
-        await _reply(update, texts.ALREADY_TRACKING.format(price=texts.format_price(dup.last_price, dup.currency)))
+        await _send(update, [Reply(texts.ALREADY_TRACKING.format(
+            price=texts.format_price(dup.last_price, dup.currency)))])
         return
 
     status = await update.effective_message.reply_text(texts.CHECKING_LINK)
@@ -172,40 +163,25 @@ async def track_product(update: Update, url: str) -> None:
     await status.edit_text(texts.SAVED.format(price=texts.format_price(info.price, info.currency)), parse_mode=HTML)
 
 
-# ---------- list + remove buttons ----------
+# ---------- buttons ----------
 
-async def _build_list(chat_id: int) -> tuple[str, InlineKeyboardMarkup | None]:
-    async with db.session() as s:
-        brands = (await s.scalars(select(Brand).join(BrandFollow, BrandFollow.brand_id == Brand.id)
-                                  .where(BrandFollow.chat_id == chat_id).order_by(Brand.id))).all()
-        products = (await s.scalars(select(TrackedProduct).where(TrackedProduct.chat_id == chat_id,
-                                                                 TrackedProduct.active.is_(True))
-                                    .order_by(TrackedProduct.id))).all()
-    if not brands and not products:
-        return texts.LIST_EMPTY, None
-
-    lines = [texts.LIST_HEADER]
-    buttons: list[list[InlineKeyboardButton]] = []
-    if brands:
-        lines.append(texts.LIST_BRANDS.format(brands=_brand_names(brands)))
-        row = [InlineKeyboardButton(f"❌ {b.name_he}", callback_data=f"rm:brand:{b.id}") for b in brands]
-        buttons += [row[i:i + 3] for i in range(0, len(row), 3)]
-    if products:
-        lines.append(texts.LIST_PRODUCTS)
-        prow = []
-        for i, p in enumerate(products, 1):
-            title = escape(texts.shorten(p.title or texts.DEFAULT_PRODUCT_TITLE, 45))
-            lines.append(texts.LIST_PRODUCT_LINE.format(
-                i=i, title=f'<a href="{escape(p.url)}">{title}</a>',
-                price=texts.format_price(p.last_price, p.currency)))
-            prow.append(InlineKeyboardButton(f"❌ {i}", callback_data=f"rm:prod:{p.id}"))
-        buttons += [prow[i:i + 5] for i in range(0, len(prow), 5)]
-    return "\n".join(lines), InlineKeyboardMarkup(buttons)
+async def on_did_you_mean(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    query = update.callback_query
+    await query.answer()
+    await query.edit_message_reply_markup(None)  # one answer per question
+    replies = await flow.answer_suggestion(update.effective_chat.id, query.data == "dym:yes", context.user_data,
+                                           get_settings())
+    await _send(update, replies)
 
 
-async def show_list(update: Update) -> None:
-    text, markup = await _build_list(update.effective_chat.id)
-    await _reply(update, text, reply_markup=markup)
+async def on_plain_address(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    query = update.callback_query
+    await query.answer()
+    try:
+        brand_id = int(query.data.split(":", 1)[1])
+    except ValueError:
+        return
+    await _send(update, await flow.plain_address(brand_id, get_settings()))
 
 
 async def on_remove(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -234,8 +210,9 @@ async def on_remove(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         await s.commit()
 
     await query.answer(note)
-    text, markup = await _build_list(chat_id)
-    await query.edit_message_text(text, parse_mode=HTML, reply_markup=markup, disable_web_page_preview=True)
+    reply = await flow.build_list(chat_id, get_settings())
+    await query.edit_message_text(reply.text, parse_mode=HTML, reply_markup=_markup(reply),
+                                  disable_web_page_preview=True)
 
 
 def register(app: Application) -> None:
@@ -244,4 +221,6 @@ def register(app: Application) -> None:
     app.add_handler(CommandHandler("unfollow", unfollow_cmd))
     app.add_handler(CommandHandler("list", list_cmd))
     app.add_handler(CallbackQueryHandler(on_remove, pattern=r"^rm:"))
+    app.add_handler(CallbackQueryHandler(on_did_you_mean, pattern=r"^dym:"))
+    app.add_handler(CallbackQueryHandler(on_plain_address, pattern=r"^plain:"))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, on_text))
