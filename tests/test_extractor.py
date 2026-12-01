@@ -1,7 +1,7 @@
 from datetime import date
 from types import SimpleNamespace
 
-import anthropic
+import openai
 import httpx
 import pytest
 
@@ -11,7 +11,7 @@ from salebot.newsletters.extractor import (ExtractionError, Extractor, Refused, 
 BRANDS = ["Zara", "Mango", "Castro"]
 
 
-class FakeMessages:
+class FakeCompletions:
     def __init__(self, response=None, exc=None):
         self.response, self.exc, self.calls = response, exc, []
 
@@ -23,12 +23,14 @@ class FakeMessages:
 
 
 def make(response=None, exc=None):
-    msgs = FakeMessages(response, exc)
-    return Extractor(SimpleNamespace(messages=msgs), "claude-haiku-5-5"), msgs
+    comps = FakeCompletions(response, exc)
+    client = SimpleNamespace(chat=SimpleNamespace(completions=comps))
+    return Extractor(client, "gpt-5-mini"), comps
 
 
-def resp(info, stop="end_turn"):
-    return SimpleNamespace(stop_reason=stop, parsed_output=info)
+def resp(info, refusal=None, finish="stop"):
+    msg = SimpleNamespace(parsed=info, refusal=refusal)
+    return SimpleNamespace(choices=[SimpleNamespace(message=msg, finish_reason=finish)])
 
 
 SALE = SaleInfo(is_sale=True, brand="Zara", max_discount_pct=50, categories=["מעילים"], end_date="2026-11-29",
@@ -41,8 +43,10 @@ async def test_extract_ok_and_request_shape():
                            received=date(2026, 11, 24), brand_names=BRANDS)
     assert out.is_sale and out.brand == "Zara"
     call = msgs.calls[0]
-    assert call["model"] == "claude-haiku-5-5" and call["output_format"] is SaleInfo
-    assert "<email>" in call["messages"][0]["content"] and "2026-11-24" in call["messages"][0]["content"]
+    assert call["model"] == "gpt-5-mini" and call["response_format"] is SaleInfo
+    system, user = call["messages"]
+    assert system["role"] == "system" and "untrusted" in system["content"]
+    assert "<email>" in user["content"] and "2026-11-24" in user["content"]
     assert "temperature" not in call
 
 
@@ -53,19 +57,25 @@ async def test_unknown_brand_is_nulled():
 
 
 async def test_refusal():
-    ex, _ = make(resp(None, stop="refusal"))
+    ex, _ = make(resp(None, refusal="I can't help with that."))
     with pytest.raises(Refused):
         await ex.extract(sender="", subject="", body="", received=date.today(), brand_names=BRANDS)
 
 
-async def test_max_tokens_is_retryable():
-    ex, _ = make(resp(None, stop="max_tokens"))
+async def test_content_filter_is_refusal():
+    ex, _ = make(exc=openai.ContentFilterFinishReasonError())
+    with pytest.raises(Refused):
+        await ex.extract(sender="", subject="", body="", received=date.today(), brand_names=BRANDS)
+
+
+async def test_missing_parsed_output_is_retryable():
+    ex, _ = make(resp(None))
     with pytest.raises(ExtractionError):
         await ex.extract(sender="", subject="", body="", received=date.today(), brand_names=BRANDS)
 
 
 async def test_api_error_is_retryable():
-    err = anthropic.APIConnectionError(request=httpx.Request("POST", "https://api.anthropic.com"))
+    err = openai.APIConnectionError(request=httpx.Request("POST", "https://api.openai.com"))
     ex, _ = make(exc=err)
     with pytest.raises(ExtractionError):
         await ex.extract(sender="", subject="", body="", received=date.today(), brand_names=BRANDS)

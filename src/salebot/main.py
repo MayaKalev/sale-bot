@@ -1,7 +1,7 @@
 import logging
 from datetime import timedelta
 
-import anthropic
+import openai
 from telegram import BotCommand
 from telegram.ext import Application
 
@@ -30,13 +30,13 @@ async def _post_init(app: Application) -> None:
     jq = app.job_queue
     jq.run_repeating(check_prices, interval=timedelta(hours=settings.price_check_interval_hours), first=60,
                      name="check_prices")
-    if settings.imap_user and settings.imap_password and settings.anthropic_api_key:
-        app.bot_data["extractor"] = Extractor(anthropic.AsyncAnthropic(api_key=settings.anthropic_api_key),
+    if settings.imap_user and settings.imap_password and settings.openai_api_key:
+        app.bot_data["extractor"] = Extractor(openai.AsyncOpenAI(api_key=settings.openai_api_key),
                                               settings.llm_model)
         jq.run_repeating(poll_newsletters, interval=timedelta(minutes=settings.newsletter_interval_min), first=10,
                          name="poll_newsletters")
     else:
-        log.warning("IMAP or Anthropic credentials missing - newsletter polling disabled")
+        log.warning("IMAP or OpenAI credentials missing - newsletter polling disabled")
 
 
 async def _post_shutdown(app: Application) -> None:

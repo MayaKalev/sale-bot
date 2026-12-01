@@ -15,7 +15,7 @@ Supported brands: Zara, Mango, H&M, Nike, Castro, Fox, Terminal X. You can name 
 
 | | |
 |---|---|
-| **Newsletters** | A dedicated Gmail inbox is subscribed to brand newsletters. Every 5 minutes the bot reads unseen emails over IMAP. Claude Haiku 5.5 extracts `is_sale`, the brand, the discount %, categories (in Hebrew) and the end date. Each sale is sent once to the brand's followers. The same sale announced again within 3 days is ignored. |
+| **Newsletters** | A dedicated Gmail inbox is subscribed to brand newsletters. Every 5 minutes the bot reads unseen emails over IMAP. An OpenAI model (`gpt-5-mini` by default, set with `LLM_MODEL`) extracts `is_sale`, the brand, the discount %, categories (in Hebrew) and the end date. Each sale is sent once to the brand's followers. The same sale announced again within 3 days is ignored. |
 | **Prices** | Every 4 hours each tracked link is fetched and its price is read from JSON-LD, then from meta tags, then from a CSS fallback. A drop of at least 1% triggers an alert. After 5 failed checks in a row the user is told and tracking stops. |
 
 Code map: `bot/` (handlers, Hebrew `texts.py`, Hebrew/English `nlu.py`), `newsletters/` (IMAP and extraction), `prices/` (fetch, parse, check), `models.py` (SQLite through SQLAlchemy).
@@ -24,11 +24,11 @@ Code map: `bot/` (handlers, Hebrew `texts.py`, Hebrew/English `nlu.py`), `newsle
 
 1. **Telegram:** create a bot with [@BotFather](https://t.me/BotFather) and copy the token.
 2. **Gmail:** create a dedicated account and turn on 2-step verification. Create an **App Password** (Google Account → Security → App passwords). IMAP is on by default in Gmail.
-3. **Subscribe the inbox** to the newsletters of each brand (on the brands' Israeli sites). If a brand sends from a domain that isn't listed in `brands.py`, add it there. Detection still works without it, because Claude also identifies the brand.
-4. **Anthropic API key** from the [Claude Console](https://platform.claude.com).
+3. **Subscribe the inbox** to the newsletters of each brand (on the brands' Israeli sites). If a brand sends from a domain that isn't listed in `brands.py`, add it there. Detection still works without it, because the model also identifies the brand.
+4. **OpenAI API key** from the [OpenAI platform](https://platform.openai.com/api-keys).
 5. Configure:
    ```bash
-   cp .env.example .env   # fill in TELEGRAM_TOKEN, ANTHROPIC_API_KEY, IMAP_USER, IMAP_PASSWORD
+   cp .env.example .env   # fill in TELEGRAM_TOKEN, OPENAI_API_KEY, IMAP_USER, IMAP_PASSWORD
    ```
 
 ### Run locally
