@@ -3,11 +3,12 @@ import logging
 from html import escape
 
 from sqlalchemy import delete, select
-from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
+from telegram import InlineKeyboardMarkup, Update
 from telegram.constants import ChatAction, ParseMode
 from telegram.ext import Application, CallbackQueryHandler, CommandHandler, ContextTypes, MessageHandler, filters
 
 from .. import db
+from ..notify import markup_for
 from ..config import get_settings
 from ..models import Brand, BrandFollow, TrackedProduct, User
 from ..prices.fetcher import FetchError, fetch_html, make_client
@@ -22,10 +23,7 @@ HTML = ParseMode.HTML
 
 
 def _markup(reply: Reply) -> InlineKeyboardMarkup | None:
-    if not reply.buttons:
-        return None
-    return InlineKeyboardMarkup([[InlineKeyboardButton(label, callback_data=data) for label, data in row]
-                                 for row in reply.buttons])
+    return markup_for(reply.buttons)
 
 
 async def _send(update: Update, replies: list[Reply]) -> None:

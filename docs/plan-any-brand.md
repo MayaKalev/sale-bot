@@ -47,10 +47,16 @@ sender domains). The per-brand address `hanacha.bot+<tag>@gmail.com` only helps 
    - Emails waiting for the admin stay unread in the inbox and are read again right after an approval.
    - Dry run on the real inbox (8 emails): Zara (`zara.com`) and Terminal X (`terminalx.com`) are trusted
      automatically, Terminal X's `terminalx.co.il` asks the admin once, and Google account emails are skipped.
-4. **Email kinds:** the model classifies `sale`, `newsletter`, `confirmation`, `welcome` or `other`. For a
+4. **Email kinds** (done): the model classifies `sale`, `newsletter`, `confirmation`, `welcome` or `other`. For a
    confirmation it picks the confirm link **by index** from links taken out of the email, so it can't make up a
    URL, and only for DKIM-passing emails. First genuine email: brand becomes active, `first_email_at` is set,
    followers are told.
+   - As built: `sale`, `newsletter` and `welcome` count as genuine. A welcome coupon for a first order is
+     `welcome`, not a sale, so it never alerts followers. Seed brands have no requester, so their confirmations
+     go to the admin. A confirmation with no recognisable button tells the admin to open the inbox.
+   - The confirm button is a Telegram link button: the user's browser opens it, and the bot never does.
+   - Real inbox check: Zara's and Terminal X's confirmation emails have the confirm link where expected ("הרשמה"
+     / "להרשמה"). Both were already marked read by the earlier run, so they have to be confirmed by hand.
 5. **Reminders and docs:** a daily job sends the 14-day and 30-day reminders. The README lists the starting
    brands' sign-up addresses.
 
