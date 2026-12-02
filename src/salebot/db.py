@@ -14,14 +14,18 @@ class OutdatedDatabase(RuntimeError):
 
 
 def _check_schema(sync_conn) -> None:
-    """create_all() never alters existing tables, so refuse to run on a database from an older version."""
+    """create_all() adds missing tables but never adds columns to existing ones, so refuse to run on a database
+    whose tables lack columns this version needs."""
     insp = inspect(sync_conn)
-    if not insp.has_table("brands"):
-        return
-    columns = {c["name"] for c in insp.get_columns("brands")}
-    if "website_domain" not in columns:
+    missing = []
+    for table in Base.metadata.sorted_tables:
+        if not insp.has_table(table.name):
+            continue
+        have = {c["name"] for c in insp.get_columns(table.name)}
+        missing += [f"{table.name}.{c.name}" for c in table.columns if c.name not in have]
+    if missing:
         raise OutdatedDatabase(
-            "The database was created by an older version of the bot (brands have no website_domain). "
+            f"The database was created by an older version of the bot (missing: {', '.join(missing)}). "
             "Back it up and delete it so a new one is created, e.g.: mv salebot.db salebot.old.db"
         )
 

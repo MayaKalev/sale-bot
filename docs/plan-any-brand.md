@@ -57,8 +57,12 @@ sender domains). The per-brand address `hanacha.bot+<tag>@gmail.com` only helps 
    - The confirm button is a Telegram link button: the user's browser opens it, and the bot never does.
    - Real inbox check: Zara's and Terminal X's confirmation emails have the confirm link where expected ("הרשמה"
      / "להרשמה"). Both were already marked read by the earlier run, so they have to be confirmed by hand.
-5. **Reminders and docs:** a daily job sends the 14-day and 30-day reminders. The README lists the starting
+5. **Reminders and docs** (done): a daily job sends the 14-day and 30-day reminders. The README lists the starting
    brands' sign-up addresses.
+   - As built: runs daily at 10:00 Israel time. Sent reminders are kept in a new `brand_reminders` table, so the
+     existing database keeps working. If both reminders are due at once, only the 30-day one is sent. A starting
+     brand's 14-day reminder waits until `ADMIN_CHAT_ID` is set, rather than being lost.
+   - The old-database check now covers every table's columns, not just brands.
 
 ## Later
 - Own domain with catch-all forwarding (`zara@hanacha.co.il`), which no site rejects.

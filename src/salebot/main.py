@@ -1,5 +1,6 @@
 import logging
-from datetime import timedelta
+from datetime import time, timedelta
+from zoneinfo import ZoneInfo
 
 import openai
 from telegram import BotCommand
@@ -11,6 +12,7 @@ from .config import get_settings
 from .newsletters.extractor import Extractor
 from .newsletters.imap_poller import poll_newsletters
 from .prices.checker import check_prices
+from .reminders import send_reminders
 
 log = logging.getLogger("salebot")
 
@@ -30,6 +32,8 @@ async def _post_init(app: Application) -> None:
     jq = app.job_queue
     jq.run_repeating(check_prices, interval=timedelta(hours=settings.price_check_interval_hours), first=60,
                      name="check_prices")
+    # once a day at 10:00 Israel time; sending is idempotent, so a missed day just catches up the next day
+    jq.run_daily(send_reminders, time=time(10, 0, tzinfo=ZoneInfo("Asia/Jerusalem")), name="send_reminders")
     if settings.imap_user and settings.imap_password and settings.openai_api_key:
         app.bot_data["extractor"] = Extractor(openai.AsyncOpenAI(api_key=settings.openai_api_key),
                                               settings.llm_model)

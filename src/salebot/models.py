@@ -94,6 +94,16 @@ class SenderApproval(Base):
     decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
+class BrandReminder(Base):
+    """Reminders already sent about a brand whose newsletter hasn't arrived (each kind is sent once)."""
+    __tablename__ = "brand_reminders"
+    __table_args__ = (UniqueConstraint("brand_id", "kind"),)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    brand_id: Mapped[int] = mapped_column(ForeignKey("brands.id", ondelete="CASCADE"))
+    kind: Mapped[str] = mapped_column(String)  # "day14" | "day30"
+    sent_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
 class ProcessedEmail(Base):
     __tablename__ = "processed_emails"
     message_id: Mapped[str] = mapped_column(String, primary_key=True)

@@ -9,16 +9,49 @@ A Telegram bot (Hebrew UI) that sends alerts about:
 
 `מה אני עוקב?` (or `/list`) shows everything you follow, with ❌ buttons to remove items.
 
-Starting brands: Zara and Terminal X, the newsletters the bot's inbox is signed up for (`src/salebot/brands.py`). You can name them in Hebrew or English. Users can follow **any other brand**: the bot asks for its website, then gives a sign-up address such as `hanacha.bot+gucci@gmail.com`. See `docs/plan-any-brand.md`.
+## Brands
+
+Users can follow **any brand**, named in Hebrew or English:
+
+- **A known brand** is followed right away. A possible typo gets "התכוונת ל…?".
+- **A new brand:** the bot asks for its website, checks the site exists, adds the brand and gives the user a
+  sign-up address for its newsletter, for example `hanacha.bot+gucci@gmail.com`. If the site rejects `+`, a
+  button gives the plain `hanacha.bot@gmail.com`.
+- Each brand is **⏳ waiting** until its first real newsletter arrives, then **✅ active**, and its followers are told.
+  After 14 days still waiting, whoever added it gets a reminder. After 30 days, all its followers are told it's still waiting.
+
+Starting brands (`src/salebot/brands.py`), the newsletters the inbox is already signed up for:
+
+| Brand | Website | Sign-up address |
+|---|---|---|
+| Zara (זארה) | zara.com | `hanacha.bot+zara@gmail.com` (signed up with the plain address) |
+| Terminal X (טרמינל איקס) | terminalx.com | `hanacha.bot+terminalx@gmail.com` (signed up with the plain address) |
 
 ## How it works
 
-| | |
-|---|---|
-| **Newsletters** | A dedicated Gmail inbox is subscribed to brand newsletters. Every 5 minutes the bot reads unseen emails over IMAP. Each email is matched to a brand by its `+tag` address or its sender. Only emails whose sender passed Gmail's DKIM check, from a sender trusted for that brand, go further. A new sender is trusted automatically when it's the brand's own website domain; otherwise the admin is asked once in Telegram. Emails that name no brand are skipped without calling the model. The model also says what kind of email it is: the first real newsletter makes a waiting brand active, and "confirm your subscription" emails are passed to the user who added the brand (the admin for starting brands) as a button. The bot never opens links itself. An OpenAI model (`gpt-5-mini` by default, set with `LLM_MODEL`) extracts `is_sale`, the brand, the discount %, categories (in Hebrew) and the end date. Each sale is sent once to the brand's followers. The same sale announced again within 3 days is ignored. |
-| **Prices** | Every 4 hours each tracked link is fetched and its price is read from JSON-LD, then from meta tags, then from a CSS fallback. A drop of at least 1% triggers an alert. After 5 failed checks in a row the user is told and tracking stops. |
+**Newsletters.** Every 5 minutes the bot reads unread emails in the inbox over IMAP:
+1. **Which brand:** by the `+tag` it was sent to, else by a sender already trusted for a brand, else by a brand
+   name in the sender or subject. Emails that name no brand are skipped without calling the AI.
+2. **Is the sender real:** only emails that passed Gmail's DKIM/DMARC check go further. A sender on the brand's own
+   website domain is trusted automatically. Any other sender gets one "trust this sender?" question to the admin
+   in Telegram, and its emails wait unread until the admin answers. Free-mail senders are never trusted.
+3. **What kind of email:** an OpenAI model (`gpt-5-mini` by default, set with `LLM_MODEL`) labels it sale,
+   newsletter, confirmation, welcome or other, and reads the discount %, categories (in Hebrew) and end date.
+   - **Sale:** the brand's followers get one alert. The same sale announced again within 3 days is ignored.
+   - **Confirmation:** the confirm button is sent to whoever added the brand (the admin for starting brands). The
+     bot never opens links itself.
+   - **Sale, newsletter or welcome:** a waiting brand becomes active.
 
-Code map: `bot/` (handlers, Hebrew `texts.py`, Hebrew/English `nlu.py`), `newsletters/` (IMAP and extraction), `prices/` (fetch, parse, check), `models.py` (SQLite through SQLAlchemy).
+**Prices.** Every 4 hours each tracked link is fetched and its price is read from JSON-LD, then from meta tags,
+then from a CSS fallback. A drop of at least 1% triggers an alert. After 5 failed checks in a row the user is told
+and tracking stops.
+
+**Reminders.** Once a day at 10:00 (Israel time) for brands still waiting.
+
+Code map: `bot/` (Telegram handlers, the follow conversation in `flow.py`, admin approvals, Hebrew `texts.py`,
+Hebrew/English `nlu.py`), `newsletters/` (IMAP, sender checks in `auth.py`, routing rules in `routing.py`, AI reading
+in `extractor.py`), `prices/` (fetch, parse, check), `reminders.py`, `domains.py`, `sites.py`, `models.py` (SQLite
+through SQLAlchemy). The design and its history are in `docs/plan-any-brand.md`.
 
 ## Setup
 
