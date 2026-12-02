@@ -2,7 +2,7 @@
 import asyncio
 import logging
 
-from telegram import Bot
+from telegram import Bot, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.constants import ParseMode
 from telegram.error import Forbidden, RetryAfter, TelegramError
 
@@ -15,12 +15,24 @@ _lock = asyncio.Lock()
 _MIN_INTERVAL = 1 / 25  # stay under Telegram's ~30 msg/s global limit
 
 
-async def send(bot: Bot, chat_id: int, text: str) -> bool:
+def markup_for(buttons: list[list[tuple[str, str]]] | None) -> InlineKeyboardMarkup | None:
+    """Rows of (label, data). Data starting with http(s):// becomes a link button, anything else a callback."""
+    if not buttons:
+        return None
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton(label, url=data) if data.startswith(("https://", "http://"))
+         else InlineKeyboardButton(label, callback_data=data) for label, data in row]
+        for row in buttons])
+
+
+async def send(bot: Bot, chat_id: int, text: str, buttons: list[list[tuple[str, str]]] | None = None) -> bool:
+    markup = markup_for(buttons)
     async with _lock:
         await asyncio.sleep(_MIN_INTERVAL)
     for _ in range(2):
         try:
-            await bot.send_message(chat_id, text, parse_mode=ParseMode.HTML, disable_web_page_preview=False)
+            await bot.send_message(chat_id, text, parse_mode=ParseMode.HTML, disable_web_page_preview=False,
+                                   reply_markup=markup)
             return True
         except RetryAfter as e:
             await asyncio.sleep(float(getattr(e.retry_after, "total_seconds", lambda: e.retry_after)()) + 1)

@@ -5,20 +5,41 @@ from salebot.brands import SEED_BRANDS
 
 
 class B:
-    def __init__(self, i, seed):
-        self.id, self.name, self.aliases, self.name_he = i, seed.name, list(seed.aliases), seed.name_he
+    def __init__(self, i, name, aliases):
+        self.id, self.name, self.aliases, self.name_he = i, name, list(aliases), name
 
     def __repr__(self):
         return self.name
 
 
-BRANDS = [B(i, s) for i, s in enumerate(SEED_BRANDS, 1)]
+# A fixed test catalogue (not the seed list), so matching rules are tested on a realistic mix.
+BRANDS = [B(i, name, aliases) for i, (name, aliases) in enumerate([
+    ("Zara", ("זארה", "זרה", "zara")),
+    ("Mango", ("מנגו", "mango")),
+    ("H&M", ("אייץ' אנד אם", "אייץ אנד אם", "h&m", "hm", "h and m", "h & m")),
+    ("Nike", ("נייקי", "נייק", "nike")),
+    ("Castro", ("קסטרו", "castro")),
+    ("Fox", ("פוקס", "fox")),
+    ("Terminal X", ("טרמינל איקס", "טרמינל x", "טרמינל", "terminal x", "terminalx")),
+], 1)]
+
+
+def test_seed_aliases_match_their_brand():
+    seeds = [B(i, s.name, s.aliases) for i, s in enumerate(SEED_BRANDS, 1)]
+    for seed in seeds:
+        for alias in seed.aliases:
+            assert [b.name for b in match_brands(alias, seeds).brands] == [seed.name], alias
 
 
 def names(text):
     intent, rest = parse_intent(text)
     m = match_brands(rest, BRANDS)
     return intent, [b.name for b in m.brands], m.unknown
+
+
+def full(text):
+    m = match_brands(parse_intent(text)[1], BRANDS)
+    return [b.name for b in m.brands], [(t, b.name) for t, b in m.suggestions], m.unknown
 
 
 @pytest.mark.parametrize("text,intent,brands", [
@@ -43,18 +64,40 @@ def test_follow_unfollow(text, intent, brands):
     assert unknown == []
 
 
-def test_typo_is_fuzzy_matched():
-    assert names("follow castroo")[1] == ["Castro"]
+def test_typo_is_a_suggestion_not_a_match():
+    assert full("follow castroo") == ([], [("castroo", "Castro")], [])
+    assert full("תעקוב אחרי זארה וקסטרוו") == (["Zara"], [("קסטרוו", "Castro")], [])
 
 
-def test_unknown_brand():
-    intent, brands, unknown = names("תעקוב אחרי גוצ'י")
-    assert intent is Intent.FOLLOW and brands == [] and unknown == ["גוצי"]
+def test_unknown_brand_keeps_its_spelling():
+    intent, brands, unknown = names("תעקוב אחרי גוצ׳י")
+    assert intent is Intent.FOLLOW and brands == [] and unknown == ["גוצ'י"]
 
 
-def test_mixed_known_and_unknown():
-    _, brands, unknown = names("תעקוב אחרי זארה וגוצי")
-    assert brands == ["Zara"] and unknown == ["וגוצי"]
+def test_mixed_known_and_unknown_strips_and():
+    assert full("תעקוב אחרי זארה וגוצ'י") == (["Zara"], [], ["גוצ'י"])
+
+
+@pytest.mark.parametrize("text,unknown", [
+    ("תעקוב אחרי מאסימו דוטי", ["מאסימו דוטי"]),                 # multi-word name stays together
+    ("תעקוב אחרי גוצ'י ופראדה", ["גוצ'י", "פראדה"]),             # ו splits two names
+    ("follow gucci, prada and massimo dutti", ["gucci", "prada", "massimo dutti"]),
+    ("תעקוב אחרי ויקטוריה סיקרט", ["ויקטוריה סיקרט"]),           # first name keeps a real leading ו
+    ("תעקוב אחרי זארה וויקטוריה סיקרט", ["ויקטוריה סיקרט"]),     # later name loses only the joining ו
+    ("תעקוב אחרי גוצ'י, גוצי", ["גוצ'י", "גוצי"]),
+])
+def test_unknown_names(text, unknown):
+    assert full(text)[2] == unknown
+
+
+def test_quotes_dont_matter_for_known_brands():
+    assert names("תעקוב אחרי אייץ' אנד אם")[1] == ["H&M"]
+    assert names('תעקוב אחרי אייץ״ אנד אם')[1] == ["H&M"]
+
+
+def test_is_cancel():
+    from salebot.bot.nlu import is_cancel
+    assert is_cancel("ביטול") and is_cancel("Cancel!") and not is_cancel("ביטוח")
 
 
 @pytest.mark.parametrize("text", ["מה אני עוקב?", "מה אני עוקבת", "What am I following?", "רשימה"])

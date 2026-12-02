@@ -1,13 +1,18 @@
-"""process_email / check_one against an in-memory DB with fake bot and fake extractor."""
+"""The newsletter pipeline (routing -> trust -> extraction -> alerts) and price checks, on an in-memory DB."""
 from datetime import datetime, timezone
 from types import SimpleNamespace
 
+import pytest
 from sqlalchemy import func, select
 
-from salebot.models import Brand, BrandFollow, PriceHistory, ProcessedEmail, SaleEvent, TrackedProduct, User
+from salebot.bot import admin
+from salebot.models import (ApprovalStatus, Brand, BrandFollow, BrandStatus, PriceHistory, ProcessedEmail, SaleEvent,
+                            SenderApproval, TrackedProduct, User)
 from salebot.newsletters import imap_poller
 from salebot.newsletters.extractor import ExtractionError, SaleInfo
 from salebot.prices import checker
+
+ADMIN = 999
 
 
 class FakeBot:
@@ -15,25 +20,50 @@ class FakeBot:
         self.sent = []
 
     async def send_message(self, chat_id, text, **kw):
-        self.sent.append((chat_id, text))
+        self.sent.append((chat_id, text, kw.get("reply_markup")))
+
+    def buttons_to(self, chat_id):
+        return [[(b.text, b.url or b.callback_data) for row in m.inline_keyboard for b in row]
+                for c, _, m in self.sent if c == chat_id and m]
+
+    def texts_to(self, chat_id):
+        return [t for c, t, _ in self.sent if c == chat_id]
 
 
 class FakeExtractor:
     def __init__(self, result):
-        self.result = result
+        self.result, self.calls = result, 0
 
     async def extract(self, **kw):
+        self.calls += 1
         if isinstance(self.result, Exception):
             raise self.result
         return self.result
 
 
-def email(mid="<1@zara>", sender="news@email.zara.com"):
-    return imap_poller.RawEmail("1", mid, sender, "SALE", "<p>50% off</p>", "", datetime.now(timezone.utc))
+def auth(*domains):
+    return "mx.google.com;\n       " + ";\n       ".join(f"dkim=pass header.i=@{d} header.b=x" for d in domains)
 
 
-SALE = SaleInfo(is_sale=True, brand="Zara", max_discount_pct=50, categories=["מעילים", "סריגים"],
-                end_date=None, headline_he="סוף עונה")
+def email(mid="<1@zara>", sender="news@email.zara.com", to="hanacha.bot@gmail.com", signed=("zara.com",),
+          name="ZARA", subject="SALE", html="<p>50% off</p>"):
+    return imap_poller.RawEmail("1", mid, sender, subject, html, "", datetime.now(timezone.utc),
+                                from_name=name, recipients=[to], auth_headers=[auth(*signed)] if signed else [])
+
+
+SALE = SaleInfo(kind="sale", confirm_link_index=None, max_discount_pct=50, categories=["מעילים", "סריגים"], end_date=None,
+                headline_he="סוף עונה")
+NOT_SALE = SaleInfo(kind="newsletter", confirm_link_index=None, max_discount_pct=None, categories=[], end_date=None, headline_he="")
+
+
+@pytest.fixture(autouse=True)
+def settings(monkeypatch):
+    from salebot import config
+    s = config.Settings(bot_email="hanacha.bot@gmail.com", admin_chat_id=ADMIN, _env_file=None)
+    monkeypatch.setattr(config, "get_settings", lambda: s)
+    for mod in (imap_poller, admin):
+        monkeypatch.setattr(mod, "get_settings", lambda: s)
+    return s
 
 
 async def _setup_followers(db, brand_name="Zara"):
@@ -42,56 +72,247 @@ async def _setup_followers(db, brand_name="Zara"):
         s.add_all([User(chat_id=1), User(chat_id=2), User(chat_id=3, active=False)])
         s.add_all([BrandFollow(chat_id=1, brand_id=brand.id), BrandFollow(chat_id=3, brand_id=brand.id)])
         await s.commit()
+        return brand.id
 
+
+async def _brand(db, name):
+    async with db.session() as s:
+        return await s.scalar(select(Brand).where(Brand.name == name))
+
+
+async def _add_gucci(db):
+    async with db.session() as s:
+        s.add(Brand(name="GUCCI", name_he="גוצ'י", aliases=["גוצ'י", "gucci"], website_domain="gucci.com",
+                    email_tag="gucci", requested_by=1))
+        s.add(User(chat_id=7))
+        await s.commit()
+        gucci = await s.scalar(select(Brand).where(Brand.name == "GUCCI"))
+        s.add(BrandFollow(chat_id=7, brand_id=gucci.id))
+        await s.commit()
+        return gucci.id
+
+
+# ---------- seeding ----------
 
 async def test_seed_brands(memdb):
     async with memdb.session() as s:
-        names = set((await s.scalars(select(Brand.name))).all())
-    assert {"Zara", "Mango", "H&M", "Nike", "Castro", "Fox", "Terminal X"} <= names
-    await memdb.seed_brands()  # idempotent
+        brands = {b.name: b for b in (await s.scalars(select(Brand))).all()}
+    assert set(brands) == {"Zara", "Terminal X"}
+    assert (brands["Zara"].website_domain, brands["Zara"].email_tag) == ("zara.com", "zara")
+    assert (brands["Terminal X"].website_domain, brands["Terminal X"].email_tag) == ("terminalx.com", "terminalx")
+    assert all(b.status is BrandStatus.WAITING and b.requested_by is None for b in brands.values())
+
+
+async def test_seed_is_idempotent_and_keeps_user_data(memdb):
     async with memdb.session() as s:
-        assert await s.scalar(select(func.count()).select_from(Brand)) == len(names)
+        zara = await s.scalar(select(Brand).where(Brand.website_domain == "zara.com"))
+        zara.aliases = zara.aliases + ["זארע"]
+        zara.status = BrandStatus.ACTIVE
+        zara.trusted_sender_domains = ["zara.net"]
+        s.add(Brand(name="Gucci", name_he="גוצ'י", aliases=["gucci"], website_domain="gucci.com",
+                    email_tag="gucci", requested_by=5))
+        await s.commit()
+    await memdb.seed_brands()
+    async with memdb.session() as s:
+        assert await s.scalar(select(func.count()).select_from(Brand)) == 3
+        zara = await s.scalar(select(Brand).where(Brand.website_domain == "zara.com"))
+    assert "זארע" in zara.aliases and zara.status is BrandStatus.ACTIVE and zara.trusted_sender_domains == ["zara.net"]
 
 
-async def test_sale_email_alerts_active_followers_once(memdb):
+# ---------- newsletters ----------
+
+async def test_sale_from_own_domain_alerts_active_followers_once(memdb):
     await _setup_followers(memdb)
-    bot = FakeBot()
+    bot, ex = FakeBot(), FakeExtractor(SALE)
     ctx = SimpleNamespace(bot=bot)
-    assert await imap_poller.process_email(ctx, FakeExtractor(SALE), email())
-    assert bot.sent == [(1, "🔥 <b>זארה – עד 50% הנחה</b> על מעילים וסריגים")]
+    assert await imap_poller.handle_email(ctx, ex, email()) == ("processed", True)
+    assert bot.texts_to(1) == [imap_poller.texts.BRAND_ACTIVE.format(brand="זארה"),
+                               "🔥 <b>זארה – עד 50% הנחה</b> על מעילים וסריגים"]
+    assert bot.texts_to(3) == []
+    assert (await _brand(memdb, "Zara")).trusted_sender_domains == ["zara.com"]
 
-    # same email again -> idempotent
-    assert await imap_poller.process_email(ctx, FakeExtractor(SALE), email())
-    # different email, same sale within window -> deduped
-    assert await imap_poller.process_email(ctx, FakeExtractor(SALE), email(mid="<2@zara>"))
-    assert len(bot.sent) == 1
+    # same email again -> idempotent; another email about the same sale -> deduped
+    assert await imap_poller.handle_email(ctx, ex, email()) == ("duplicate", True)
+    await imap_poller.handle_email(ctx, ex, email(mid="<2@zara>"))
+    assert len(bot.texts_to(1)) == 2  # the activation notice and one sale alert, nothing more
     async with memdb.session() as s:
         assert await s.scalar(select(func.count()).select_from(SaleEvent)) == 1
-        assert await s.scalar(select(func.count()).select_from(ProcessedEmail)) == 2
 
 
-async def test_sender_domain_wins_over_llm_brand(memdb):
-    await _setup_followers(memdb, "Castro")
+async def test_unrelated_newsletter_is_skipped_without_calling_the_model(memdb):
+    ex = FakeExtractor(SALE)
+    result = await imap_poller.handle_email(SimpleNamespace(bot=FakeBot()), ex,
+                                            email(sender="deals@ski-shop.co.il", name="Ski Shop",
+                                                  subject="80% off", signed=("ski-shop.co.il",)))
+    assert result == ("skipped", True) and ex.calls == 0
+    async with memdb.session() as s:
+        row = await s.get(ProcessedEmail, "<1@zara>")
+    assert row.summary.startswith("skipped: unknown sender")
+
+
+async def test_unsigned_email_never_alerts(memdb):
+    await _setup_followers(memdb)
+    bot, ex = FakeBot(), FakeExtractor(SALE)
+    result = await imap_poller.handle_email(SimpleNamespace(bot=bot), ex,
+                                            email(to="hanacha.bot+zara@gmail.com", signed=()))
+    assert result == ("skipped", True) and ex.calls == 0 and bot.sent == []
+
+
+async def test_new_sender_waits_for_admin_then_approval_releases_it(memdb):
+    gucci_id = await _add_gucci(memdb)
+    bot, ex = FakeBot(), FakeExtractor(SALE)
+    ctx = SimpleNamespace(bot=bot)
+    em = email(mid="<g1>", sender="gucci@esp-mailer.com", to="hanacha.bot+gucci@gmail.com",
+               signed=("esp-mailer.com",), name="GUCCI", subject="Holiday sale")
+
+    assert await imap_poller.handle_email(ctx, ex, em) == ("asked admin", False)
+    question = bot.texts_to(ADMIN)
+    assert len(question) == 1 and "esp-mailer.com" in question[0] and "Holiday sale" in question[0]
+    assert ex.calls == 0 and bot.texts_to(7) == []
+
+    # next poll: still waiting, the admin isn't asked twice
+    assert await imap_poller.handle_email(ctx, ex, em) == ("waiting for admin", False)
+    assert len(bot.texts_to(ADMIN)) == 1
+
+    async with memdb.session() as s:
+        approval = await s.scalar(select(SenderApproval))
+    reply = await admin.decide(approval.id, approve=True)
+    assert "✅" in reply.text
+    assert (await admin.decide(approval.id, approve=True)).text == admin.texts.ADMIN_ALREADY_DECIDED
+
+    assert await imap_poller.handle_email(ctx, ex, em) == ("processed", True)
+    assert bot.texts_to(7)[-1] == "🔥 <b>גוצ&#x27;י – עד 50% הנחה</b> על מעילים וסריגים"
+    async with memdb.session() as s:
+        assert (await s.get(Brand, gucci_id)).trusted_sender_domains == ["esp-mailer.com"]
+
+
+async def test_rejected_sender_is_skipped(memdb):
+    await _add_gucci(memdb)
+    bot, ex = FakeBot(), FakeExtractor(SALE)
+    em = email(mid="<g1>", sender="gucci@esp-mailer.com", to="hanacha.bot+gucci@gmail.com", signed=("esp-mailer.com",))
+    await imap_poller.handle_email(SimpleNamespace(bot=bot), ex, em)
+    async with memdb.session() as s:
+        approval = await s.scalar(select(SenderApproval))
+    assert "🚫" in (await admin.decide(approval.id, approve=False)).text
+    assert await imap_poller.handle_email(SimpleNamespace(bot=bot), ex, em) == ("skipped", True)
+    assert ex.calls == 0 and bot.texts_to(7) == []
+
+
+async def test_admin_picks_another_brand(memdb):
+    gucci_id = await _add_gucci(memdb)
     bot = FakeBot()
-    info = SALE.model_copy(update={"brand": "Zara"})
-    await imap_poller.process_email(SimpleNamespace(bot=bot), FakeExtractor(info), email(sender="club@castro.com"))
-    assert len(bot.sent) == 1 and "קסטרו" in bot.sent[0][1]
+    em = email(mid="<x1>", sender="news@gucci-outlet.co.il", name="GUCCI outlet", signed=("gucci-outlet.co.il",))
+    await imap_poller.handle_email(SimpleNamespace(bot=bot), FakeExtractor(SALE), em)
+    async with memdb.session() as s:
+        approval = await s.scalar(select(SenderApproval))
+    assert approval.brand_id == gucci_id
+    zara = await _brand(memdb, "Zara")
+    options = await admin.pick_options(approval.id)
+    assert any(data == f"ap:pick:{approval.id}:{zara.id}" for row in options.buttons for _, data in row)
+
+    await admin.pick_brand(approval.id, zara.id)
+    async with memdb.session() as s:
+        rows = {(r.brand_id, r.status) for r in (await s.scalars(select(SenderApproval))).all()}
+    assert rows == {(gucci_id, ApprovalStatus.REJECTED), (zara.id, ApprovalStatus.APPROVED)}
+    assert "gucci-outlet.co.il" in (await _brand(memdb, "Zara")).trusted_sender_domains
+
+
+async def test_no_admin_configured_still_records_pending(memdb, settings):
+    settings.admin_chat_id = None
+    await _add_gucci(memdb)
+    bot = FakeBot()
+    em = email(mid="<g1>", sender="gucci@esp-mailer.com", to="hanacha.bot+gucci@gmail.com", signed=("esp-mailer.com",))
+    assert await imap_poller.handle_email(SimpleNamespace(bot=bot), FakeExtractor(SALE), em) == ("asked admin", False)
+    assert bot.sent == []
+    async with memdb.session() as s:
+        assert (await s.scalar(select(SenderApproval))).status is ApprovalStatus.PENDING
 
 
 async def test_non_sale_is_recorded_without_alert(memdb):
     await _setup_followers(memdb)
     bot = FakeBot()
-    info = SaleInfo(is_sale=False, brand="Zara", max_discount_pct=None, categories=[], end_date=None, headline_he="")
-    assert await imap_poller.process_email(SimpleNamespace(bot=bot), FakeExtractor(info), email())
-    assert bot.sent == []
+    assert await imap_poller.handle_email(SimpleNamespace(bot=bot), FakeExtractor(NOT_SALE), email()) == \
+        ("processed", True)
+    assert bot.texts_to(1) == [imap_poller.texts.BRAND_ACTIVE.format(brand="זארה")]  # no sale alert
 
 
 async def test_extraction_error_leaves_email_for_retry(memdb):
-    bot = FakeBot()
-    assert not await imap_poller.process_email(SimpleNamespace(bot=bot), FakeExtractor(ExtractionError("x")), email())
+    assert await imap_poller.handle_email(SimpleNamespace(bot=FakeBot()), FakeExtractor(ExtractionError("x")),
+                                          email()) == ("processed", False)
     async with memdb.session() as s:
         assert await s.get(ProcessedEmail, "<1@zara>") is None
 
+
+# ---------- brand lifecycle ----------
+
+CONFIRM_HTML = '<a href="https://zara.com/il">ZARA</a> <a href="https://click.mailjet.com/c?x=1">אשרו הרשמה</a>'
+
+
+def info(kind, link=None):
+    return SaleInfo(kind=kind, confirm_link_index=link, max_discount_pct=None, categories=[], end_date=None,
+                    headline_he="")
+
+
+async def test_first_newsletter_activates_brand_once(memdb):
+    await _setup_followers(memdb)
+    bot = FakeBot()
+    ctx = SimpleNamespace(bot=bot)
+    await imap_poller.handle_email(ctx, FakeExtractor(info("newsletter")), email(mid="<n1>"))
+    zara = await _brand(memdb, "Zara")
+    assert zara.status is BrandStatus.ACTIVE and zara.first_email_at is not None
+    assert bot.texts_to(1) == [imap_poller.texts.BRAND_ACTIVE.format(brand="זארה")]
+    await imap_poller.handle_email(ctx, FakeExtractor(info("newsletter")), email(mid="<n2>"))
+    assert len(bot.texts_to(1)) == 1  # told once
+
+
+async def test_welcome_email_activates_without_sale_alert(memdb):
+    await _setup_followers(memdb)
+    bot = FakeBot()
+    welcome = info("welcome").model_copy(update={"max_discount_pct": 10})
+    await imap_poller.handle_email(SimpleNamespace(bot=bot), FakeExtractor(welcome), email())
+    assert (await _brand(memdb, "Zara")).status is BrandStatus.ACTIVE
+    assert bot.texts_to(1) == [imap_poller.texts.BRAND_ACTIVE.format(brand="זארה")]
+
+
+@pytest.mark.parametrize("kind", ["confirmation", "other"])
+async def test_confirmation_and_other_dont_activate(memdb, kind):
+    await imap_poller.handle_email(SimpleNamespace(bot=FakeBot()), FakeExtractor(info(kind)), email())
+    assert (await _brand(memdb, "Zara")).status is BrandStatus.WAITING
+
+
+async def test_confirmation_goes_to_the_requester_as_a_link_button(memdb):
+    gucci_id = await _add_gucci(memdb)  # requested_by=1
+    async with memdb.session() as s:
+        (await s.get(Brand, gucci_id)).trusted_sender_domains = ["gucci.com"]
+        await s.commit()
+    bot = FakeBot()
+    em = email(sender="news@gucci.com", to="hanacha.bot+gucci@gmail.com", signed=("gucci.com",), html=CONFIRM_HTML,
+               subject="Please confirm")
+    assert await imap_poller.handle_email(SimpleNamespace(bot=bot), FakeExtractor(info("confirmation", 1)), em) == \
+        ("processed", True)
+    assert len(bot.texts_to(1)) == 1 and "click.mailjet.com" in bot.texts_to(1)[0]
+    assert bot.buttons_to(1) == [[(imap_poller.texts.BTN_CONFIRM, "https://click.mailjet.com/c?x=1")]]
+    assert bot.texts_to(ADMIN) == []
+
+
+async def test_seed_brand_confirmation_goes_to_admin(memdb):
+    bot = FakeBot()
+    em = email(html=CONFIRM_HTML)
+    await imap_poller.handle_email(SimpleNamespace(bot=bot), FakeExtractor(info("confirmation", 1)), em)
+    assert bot.buttons_to(ADMIN) == [[(imap_poller.texts.BTN_CONFIRM, "https://click.mailjet.com/c?x=1")]]
+
+
+async def test_confirmation_without_link_tells_admin_to_check_inbox(memdb):
+    await _add_gucci(memdb)
+    bot = FakeBot()
+    em = email(sender="news@gucci.com", to="hanacha.bot+gucci@gmail.com", signed=("gucci.com",),
+               subject="Confirm please")
+    await imap_poller.handle_email(SimpleNamespace(bot=bot), FakeExtractor(info("confirmation")), em)
+    assert bot.texts_to(1) == []
+    assert "hanacha.bot@gmail.com" in bot.texts_to(ADMIN)[0] and "Confirm please" in bot.texts_to(ADMIN)[0]
+
+
+# ---------- prices ----------
 
 def test_is_drop():
     assert checker.is_drop(399, 249, 1.0)
@@ -118,7 +339,7 @@ async def test_check_one_price_drop(memdb, monkeypatch, fixture_text):
     monkeypatch.setattr(checker, "fetch_html", fake_fetch)
     bot = FakeBot()
     await checker.check_one(SimpleNamespace(bot=bot), None, pid)
-    assert bot.sent == [(10, "📉 <b>מעיל ירד מ־₪499 ל־₪399</b>\nhttps://shop.example/coat")]
+    assert bot.texts_to(10) == ["📉 <b>מעיל ירד מ־₪499 ל־₪399</b>\nhttps://shop.example/coat"]
     async with memdb.session() as s:
         p = await s.get(TrackedProduct, pid)
         assert p.last_price == 399 and p.lowest_price == 399
